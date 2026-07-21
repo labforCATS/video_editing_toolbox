@@ -1,0 +1,74 @@
+# Video Object Removal Toolbox — GUI Handoff
+
+Gradio GUI (`frontend_new.py` + `backend_new.py`) wrapping the existing
+OSTrack → SAM2 → DiffuEraser pipeline.
+
+## What it does
+- Upload a video, see it with frame numbers burned in (exact frame-picking,
+  since Gradio's player only seeks to the nearest second)
+- Define one or more objects to remove, each with its own frame range and a
+  single bounding box drawn on a keyframe
+- Preview the tracked box on every frame before committing to the full run
+- Check generated mask coverage before inpainting
+- Run inpainting and get a stitched final video, supporting multi-object removal
+
+## Run it
+```bash
+cd /research/lfcats/projects/video_editing_toolbox
+source venv/bin/activate
+python frontend_new.py
+```
+Prints a local URL and a temporary public gradio.live link (~1 week expiry).
+
+## How it works
+- **Session isolation:** each upload gets `data/temp_processing/session_<uuid>/`;
+  `clear_old_sessions(keep_latest=2)` prunes old ones so nothing stale gets reused.
+- **Object definition:** each object = `{start_f, end_f, box: (keyframe, x1,y1,x2,y2)}`,
+  stored in `m_state`. One keybox per object.
+- **Tracking preview:** `run_ostrack_per_object()` runs OSTrack once per object
+  on its own segment; `extract_tracking_preview_frames()` draws each object's
+  box (distinct color) on every frame for scrubbing before the expensive steps.
+- **Masking:** `build_full_segment_and_mask()` runs SAM2 per object, combines
+  masks with correct frame offsets, and force-re-encodes to match the
+  segment's FPS (DiffuEraser rejects mismatched frame rates).
+- **Inpainting + stitch:** `run_diffueraser()` runs once on the combined
+  segment/mask; `stitch_videos()` reassembles untouched-start + inpainted-middle
+  + untouched-end via ffmpeg concat.
+
+## Known limitations
+
+- **You can only draw one box per object, and it has to work for the whole
+  clip.** OSTrack (the tool that follows the object across frames) only lets
+  you give it one starting box — you can't tell it "here's a better box
+  halfway through" if the object moves oddly or the tracking starts drifting.
+  If tracking breaks partway through a long clip, the only fix right now is
+  to treat it as two separate objects: e.g. "Object_1" for frames 0–30 with
+  its own box, and "Object_2" for frames 31–90 with a fresh box, instead of
+  one object covering the whole 0–90 range.
+
+- **Videos created by this tool must be saved a specific way, or the final
+  step breaks.** Whenever the code creates a new video file with ffmpeg (like
+  cutting out a segment), it has to fully re-save/re-encode it, not just
+  quickly copy the video data as-is. If this step is skipped, the video file
+  ends up with a slightly different frame rate than expected, and the final
+  "erase the object" step will crash with an error about frame rates not
+  matching.
+
+- **There's no way to remove an object you've already added.** Once you save
+  an object (like "Object_1") in the tool, you can only overwrite it by
+  saving something new under the exact same name. There's no delete button —
+  if you make a mistake, your only option is to restart the whole session.
+
+- **Old finished videos are never cleaned up automatically.** Every time you
+  finish processing a video, it gets saved to a results folder, but nothing
+  ever deletes old ones. Over time this folder will just keep growing and
+  take up more and more storage space.
+
+- **You can only run this by manually logging into the server.** There's no
+  "always on" website version of this tool. Someone has to log into the
+  server directly, turn it on by hand, and there's no password protection —
+  anyone who gets the temporary link while it's running can use it.
+
+## Suggested next steps
+- [ ] Add a "delete object" button in the UI
+
